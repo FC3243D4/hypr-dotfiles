@@ -50,6 +50,13 @@
             "ignoredApps": [],
             "evictionThreshold": "never",
             "eraseOnStartup": false
+         },
+         "entrypoints": {
+            "history": {
+               "preferences": {
+                  "defaultAction": "copy"
+               }
+            }
          }
       },
       "snippets": {
