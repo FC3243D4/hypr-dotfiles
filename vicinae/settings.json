@@ -29,13 +29,17 @@
       "system_info": false
    },
    "launcher_window": {
+      "rounding": 0,
+      "client_side_decorations": {
+         "border_width": 0
+      },
       "compact_mode": {
          "enabled": false
       },
-      "material": "blur",
       "layer_shell": {
          "enabled": false
-      }
+      },
+      "material": "blur"
    },
    "providers": {
       "clipboard": {
