@@ -83,13 +83,13 @@ main() {
 
     # Step 2: Open corresponding submenu
     case "$category" in
-        "--- USER CUSTOMIZATIONS ---")
+        "USER CUSTOMIZATIONS")
             choice=$(user_customizations_menu | vicinae dmenu)
             ;;
-        "--- SYSTEM DEFAULTS  ---")
+        "SYSTEM DEFAULTS")
             choice=$(system_defaults_menu | vicinae dmenu)
             ;;
-        "--- UTILITIES ---")
+        "UTILITIES")
             choice=$(utilities_menu | vicinae dmenu)
             ;;
         *)
