@@ -281,6 +281,98 @@ fi
 
 echo ""
 
+# ─── Idle suspend (sleep) preference ───────────────────────────────────────────
+# hypridle ships with a suspend listener that either runs or sits commented
+# out. The question below decides which. Only the listener's own lines are
+# touched, so any note written next to it stays put.
+
+echo "=== Configuring idle suspend ==="
+
+_set_suspend_listener() {
+    # $1 hypridle.conf, $2 "true" = suspend enabled, "false" = commented out
+    local file="$1" enabled="$2"
+
+    if ! grep -qE '^[[:space:]]*# Suspend' "$file"; then
+        echo "No '# Suspend' block in $file — nothing to toggle, add the listener manually if you need it." >&2
+        return 1
+    fi
+
+    tmp="$(mktemp)"
+    if awk -v enabled="$enabled" '
+        {
+            if ($0 ~ /^[[:space:]]*# Suspend/) inblock = 1
+            if (!inblock) {
+                print
+                next
+            }
+
+            # split the line into its indentation, whether it is commented,
+            # and its content, so toggling keeps the original indentation
+            line = $0
+            ind = ""
+            while (line ~ /^[ \t]/) { ind = ind substr(line, 1, 1); line = substr(line, 2) }
+            if (substr(line, 1, 1) == "#") {
+                line = substr(line, 2)
+                sub(/^[ \t]*/, "", line)
+            }
+
+            if (line ~ /^}/) {
+                print (enabled == "true") ? ind "}" : ind "# }"
+                inblock = 0
+                next
+            }
+            if (line ~ /^(listener \{|timeout =|on-timeout =|on-resume =)/) {
+                print (enabled == "true") ? ind line : ind "# " line
+                next
+            }
+            print
+        }
+    ' "$file" > "$tmp"; then
+        mv "$tmp" "$file"
+        if [ "$enabled" = true ]; then
+            echo "Suspend on idle enabled in $file."
+        else
+            echo "Suspend on idle disabled (commented out) in $file."
+        fi
+    else
+        rm "$tmp"
+        echo "Error: failed to rewrite $file — leaving it untouched." >&2
+        return 1
+    fi
+}
+
+HYPRIDLE_CONF="$CONFIG_HOME/hypr/hypridle.conf"
+
+if [ ! -f "$HYPRIDLE_CONF" ]; then
+    echo "$HYPRIDLE_CONF not found — skipping idle suspend setup."
+else
+    suspendOptions=("No — lock the session and blank the screens only" "Yes — suspend the machine after 20 minutes of idle")
+    echo "Do you want the system to sleep (suspend) when it has been idle?"
+    for i in "${!suspendOptions[@]}"; do
+        printf '%d) %s\n' "$((i + 1))" "${suspendOptions[$i]}"
+    done
+    suspendChoice=""
+    while [ -z "$suspendChoice" ]; do
+        read -p "Enter a number [default: 1]: " suspendChoice
+        if [ -z "$suspendChoice" ]; then
+            suspendChoice=1
+            echo "No selection — defaulting to 1 (no suspend)."
+        elif [[ "$suspendChoice" =~ ^[0-9]+$ ]] && [ "$suspendChoice" -ge 1 ] && [ "$suspendChoice" -le "${#suspendOptions[@]}" ]; then
+            echo "You chose: ${suspendOptions[$((suspendChoice - 1))]}"
+        else
+            echo "Invalid choice, try again (or press Enter for no suspend)."
+        fi
+    done
+
+    if [ "$suspendChoice" = 2 ]; then
+        _set_suspend_listener "$HYPRIDLE_CONF" true
+    else
+        _set_suspend_listener "$HYPRIDLE_CONF" false
+    fi
+fi
+
+echo ""
+
 # ─── Waybar layout selection ───────────────────────────────────────────────────
 # Waybar's active config/style are chosen via symlinks (config -> ./configs/X,
 # style.css -> ./style/Y) rather than a single static file, so multiple named
