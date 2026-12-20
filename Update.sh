@@ -16,6 +16,11 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+SUPPORT="$SCRIPT_DIR/installSupportScripts"
+
+if [ -d "$SUPPORT" ]; then
+    source "$SUPPORT/Utils.sh"      # preset-answer helpers (DF_ANSWER_*) + Wallpaper-changer launcher
+fi
 
 # Same list as Install.sh — keep these in sync if you add/remove config dirs.
 CONFIG_DIRS=("hypr" "matugen" "rofi" "waybar" "swaync" "wlogout" "quickshell")
@@ -48,21 +53,11 @@ for dir in "${CONFIG_DIRS[@]}"; do
 done
 
 echo ""
-read "Update dotfiles complete. Would you like to update Wallpaper Changer as well? [Y/n]"
-echo ""
+ask_read UPDATE_WALLPAPERS -p "Update dotfiles complete. Would you like to update Wallpaper Changer as well? [Y/n] "
 echo ""
 if [[ ! $REPLY =~ ^[Nn]$ ]]; then
-    WALLPAPER_CHANGER_DIR="$(dirname "$SCRIPT_DIR")/Wallpaper-changer"
+    WALLPAPER_CHANGER_DIR="$(wallpaper_changer_dir)"
     echo "Updating WallpaperChanger's scripts"
-    if [ -d "$WALLPAPER_CHANGER_DIR/.git" ]; then
-        echo "Wallpaper-changer already cloned at $WALLPAPER_CHANGER_DIR — pulling latest."
-        if ! git -C "$WALLPAPER_CHANGER_DIR" pull --ff-only; then
-            echo "Warning: git pull failed (local changes or diverged history?). Skipping update, using existing checkout."
-        fi
-    elif ! git clone https://github.com/FC3243D4/Wallpaper-changer "$WALLPAPER_CHANGER_DIR"; then
-        echo "Error: failed to clone Wallpaper-changer. Skipping install."
-        WALLPAPER_CHANGER_DIR=""
-    fi
-    "$WALLPAPER_CHANGER_DIR/install-Linux.sh" --update-scripts
+    run_wallpaper_changer --update-scripts
 fi
 exit 0

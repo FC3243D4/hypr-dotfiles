@@ -18,6 +18,8 @@ if [ ! -d "$SUPPORT" ]; then
     exit 1
 fi
 
+source "$SUPPORT/Utils.sh"          # preset-answer helpers (DF_ANSWER_*) + Wallpaper-changer launcher
+
 # ─── Dependency check ─────────────────────────────────────────────────────────
 
 echo "=== Dependency check ==="
@@ -195,15 +197,8 @@ else
             echo "No connected displays detected via xrandr — skipping primary display setup."
             echo "You may need to set this manually in $USERDEFAULTS_LUA."
         else
-            echo "Choose your primary display:"
-            select primary_display in "${connected_displays[@]}"; do
-                if [ -n "$primary_display" ]; then
-                    echo "You chose: $primary_display"
-                    break
-                else
-                    echo "Invalid choice, try again."
-                fi
-            done
+            choose PRIMARY_DISPLAY displayIdx "Choose your primary display:" "${connected_displays[@]}"
+            primary_display="${connected_displays[$((displayIdx - 1))]}"
 
             xrandr --output "$primary_display" --primary 2>/dev/null
             _ensure_hl_env "$USERDEFAULTS_LUA" "PRIMARY_DISPLAY" "$primary_display"
@@ -222,7 +217,7 @@ else
     fi
 
     # Persistent workspaces
-    read -p "How many persistent workspaces do you want? [default: 5] " workspaceCount
+    ask_read WORKSPACES -p "How many persistent workspaces do you want? [default: 5] " workspaceCount
     [ -z "$workspaceCount" ] && workspaceCount=5
     until [[ "$workspaceCount" =~ ^[0-9]+$ ]] && [ "$workspaceCount" -gt 0 ]; do
         read -p "Please enter a positive whole number: " workspaceCount
@@ -231,15 +226,8 @@ else
 
     # Default layout
     layoutOptions=("master" "dwindle" "scrolling")
-    echo "Choose your default Hyprland layout:"
-    select defaultLayout in "${layoutOptions[@]}"; do
-        if [ -n "$defaultLayout" ]; then
-            echo "You chose: $defaultLayout"
-            break
-        else
-            echo "Invalid choice, try again."
-        fi
-    done
+    choose LAYOUT layoutIdx "Choose your default Hyprland layout:" "${layoutOptions[@]}"
+    defaultLayout="${layoutOptions[$((layoutIdx - 1))]}"
     _ensure_hl_env "$USERDEFAULTS_LUA" "DEFAULT_LAYOUT" "$defaultLayout"
 
     # Default editor — detect what's actually installed and offer only those,
@@ -264,8 +252,9 @@ else
         printf '%d) %s\n' "$((i + 1))" "${editorOptions[$i]}"
     done
     defaultEditor=""
+    editorChoice=""
+    ask_read EDITOR -p "Enter a number [default: nano]: " editorChoice
     while [ -z "$defaultEditor" ]; do
-        read -p "Enter a number [default: nano]: " editorChoice
         if [ -z "$editorChoice" ]; then
             defaultEditor="nano"
             echo "No selection — defaulting to nano."
@@ -274,9 +263,74 @@ else
             echo "You chose: $defaultEditor"
         else
             echo "Invalid choice, try again (or press Enter for nano)."
+            read -p "Enter a number [default: nano]: " editorChoice
         fi
     done
     _ensure_hl_env "$USERDEFAULTS_LUA" "EDITOR" "$defaultEditor"
+fi
+
+echo ""
+
+# ─── Lock screen display tiers ─────────────────────────────────────────────────
+# hyprlock cannot skip an output, so every connected display is assigned to one of
+# three tiers: the primary gets the lock screen, the displays you pick stay
+# see-through (misc:session_lock_xray), and the rest are switched off (DPMS) while
+# the session is locked by hypridle's on_lock_cmd/on_unlock_cmd.
+# See hypr/scripts/LockDisplays.sh and hypr/LockScreenTiers.conf.
+
+echo "=== Configuring lock screen displays ==="
+
+tier_displays=()
+for d in "${connected_displays[@]}"; do
+    if [ "$d" != "${primary_display:-}" ]; then
+        tier_displays+=("$d")
+    fi
+done
+
+if [ ${#connected_displays[@]} -eq 0 ]; then
+    echo "No connected displays detected (xrandr/hyprctl unavailable) — skipping."
+elif [ ${#tier_displays[@]} -eq 0 ]; then
+    echo "Only the primary display is connected — nothing to tier."
+else
+    echo "The lock screen is drawn on the primary display (${primary_display:-unknown})."
+    echo "A see-through display keeps showing the desktop while the session is locked:"
+    echo "  you can see what is on it, but keyboard and mouse input goes to the lock screen."
+    echo "Every display that is not see-through is switched off until the session unlocks."
+
+    ask_read XRAY -p "Which displays should be see-through? (${tier_displays[*]}) [blank = none]: " xray_answer
+
+    xray_selected=()
+    for name in ${xray_answer//,/ }; do
+        if [ "$name" = "none" ]; then
+            continue
+        fi
+        if [ "$name" = "$primary_display" ]; then
+            echo "Ignoring '$name' — the primary display is the lock screen itself."
+            continue
+        fi
+        known=0
+        for d in "${tier_displays[@]}"; do
+            if [ "$d" = "$name" ]; then
+                known=1
+                break
+            fi
+        done
+        if [ "$known" = 1 ]; then
+            xray_selected+=("$name")
+        else
+            echo "Ignoring '$name' — not a connected display."
+        fi
+    done
+
+    xray_list="$(IFS=,; echo "${xray_selected[*]}")"
+    _ensure_hl_env "$USERDEFAULTS_LUA" "XRAY_DISPLAYS" "$xray_list"
+
+    LOCK_SCRIPT="$CONFIG_HOME/hypr/scripts/LockDisplays.sh"
+    if [ -f "$LOCK_SCRIPT" ]; then
+        PRIMARY_DISPLAY="${primary_display:-}" XRAY_DISPLAYS="$xray_list" bash "$LOCK_SCRIPT" write
+    else
+        echo "$LOCK_SCRIPT not found — lock screen tiers were not generated."
+    fi
 fi
 
 echo ""
@@ -352,15 +406,19 @@ else
         printf '%d) %s\n' "$((i + 1))" "${suspendOptions[$i]}"
     done
     suspendChoice=""
-    while [ -z "$suspendChoice" ]; do
-        read -p "Enter a number [default: 1]: " suspendChoice
+    ask_read SUSPEND -p "Enter a number [default: 1]: " suspendChoice
+    suspendSet=""
+    while [ -z "$suspendSet" ]; do
         if [ -z "$suspendChoice" ]; then
             suspendChoice=1
+            suspendSet=1
             echo "No selection — defaulting to 1 (no suspend)."
         elif [[ "$suspendChoice" =~ ^[0-9]+$ ]] && [ "$suspendChoice" -ge 1 ] && [ "$suspendChoice" -le "${#suspendOptions[@]}" ]; then
+            suspendSet=1
             echo "You chose: ${suspendOptions[$((suspendChoice - 1))]}"
         else
             echo "Invalid choice, try again (or press Enter for no suspend)."
+            read -p "Enter a number [default: 1]: " suspendChoice
         fi
     done
 
@@ -400,16 +458,9 @@ else
         "[TOP] fc3243d4-primary-display-only"
     )
 
-    echo "Choose your Waybar layout:"
-    select waybarLayoutChoice in "${waybarLayoutLabels[@]}"; do
-        if [ -n "$waybarLayoutChoice" ]; then
-            waybarLayoutFile="${waybarLayoutFiles[$((REPLY - 1))]}"
-            echo "You chose: $waybarLayoutChoice"
-            break
-        else
-            echo "Invalid choice, try again."
-        fi
-    done
+    choose WAYBAR_LAYOUT waybarIdx "Choose your Waybar layout:" "${waybarLayoutLabels[@]}"
+    waybarLayoutFile="${waybarLayoutFiles[$((waybarIdx - 1))]}"
+    echo "Waybar layout: $waybarLayoutFile"
 
     if [ ! -f "$WAYBAR_CONFIGS_DIR/$waybarLayoutFile" ]; then
         echo "Error: '$WAYBAR_CONFIGS_DIR/$waybarLayoutFile' not found — repo layout may have"
@@ -855,24 +906,8 @@ echo ""
 
 echo "=== Installing Wallpaper-changer ==="
 
-WALLPAPER_CHANGER_DIR="$(dirname "$SCRIPT_DIR")/Wallpaper-changer"
-
-if [ -d "$WALLPAPER_CHANGER_DIR/.git" ]; then
-    echo "Wallpaper-changer already cloned at $WALLPAPER_CHANGER_DIR — pulling latest."
-    if ! git -C "$WALLPAPER_CHANGER_DIR" pull --ff-only; then
-        echo "Warning: git pull failed (local changes or diverged history?). Skipping update, using existing checkout."
-    fi
-elif ! git clone https://github.com/FC3243D4/Wallpaper-changer "$WALLPAPER_CHANGER_DIR"; then
-    echo "Error: failed to clone Wallpaper-changer. Skipping install."
-    WALLPAPER_CHANGER_DIR=""
-fi
-
-if [ -n "$WALLPAPER_CHANGER_DIR" ] && [ -f "$WALLPAPER_CHANGER_DIR/Install-Linux.sh" ]; then
-    chmod +x "$WALLPAPER_CHANGER_DIR/Install-Linux.sh"
-    (cd "$WALLPAPER_CHANGER_DIR" && ./Install-Linux.sh --install) || echo "Warning: Wallpaper-changer's Install-Linux.sh exited with an error."
-elif [ -n "$WALLPAPER_CHANGER_DIR" ]; then
-    echo "Error: Install-Linux.sh not found in $WALLPAPER_CHANGER_DIR — repo layout may have changed."
-fi
+WALLPAPER_CHANGER_DIR="$(wallpaper_changer_dir)"
+run_wallpaper_changer --install
 
 echo ""
 

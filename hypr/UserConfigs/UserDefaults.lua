@@ -15,6 +15,12 @@ Search_Engine = "https://www.startpage.com/do/dsearch?q={}"
 -- Primary display
 hl.env("PRIMARY_DISPLAY", "x")
 
+-- Displays that stay see-through while hyprlock is running (comma separated,
+-- e.g. "HDMI-A-1,DP-3"). Everything that is neither PRIMARY_DISPLAY nor listed
+-- here is switched off while the session is locked. Written by Install.sh /
+-- Install-GUI.py; regenerate the backgrounds with ~/.config/hypr/scripts/LockDisplays.sh write
+hl.env("XRAY_DISPLAYS", "")
+
 -- Number of persistant workspaces
 hl.env("PERSISTENT_WORKSPACES", 5)
 

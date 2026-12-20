@@ -87,6 +87,10 @@ hl.config({
         enable_anr_dialog          = true,   -- Application Not Responding dialog
         anr_missed_pings           = 15,     -- default of 1 is too low
         allow_session_lock_restore = true,   -- prevent lockscreen crash on resume
+        session_lock_xray          = true,   -- keep rendering the desktop under the lock screen
+                                           -- (needed for the see-through lock screen tier)
+        -- session_lock_blur      = true,    -- hyprland blurs the desktop it shows through;
+        --                                   -- hyprlock already blurs its own background
     },
 
     -- opengl = {
