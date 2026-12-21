@@ -5,22 +5,7 @@
 
 {
 
-"temperature": {
-	"interval": 1,
-	"tooltip": true,
-	"hwmon-path": [
-		"/sys/class/hwmon/hwmon5/temp1_input"
-		//"/sys/class/thermal/thermal_zone0/temp"
-	],
-	//"thermal-zone": 0,
-	"critical-threshold": 82,
-	"format-critical": "{temperatureC}°C {icon}",
-	"format": "{temperatureC}°C {icon}",
-	"format-icons": [
-		"󰈸"
-	],
-	"on-click-right": "$HOME/.config/hypr/scripts/WaybarScripts.sh --nvtop"
-},
+// native temperature intentionally omitted; active hardware groups use custom/cpu#temp via CpuInfo.sh temp
 
 "backlight": {
 	"interval": 2,

@@ -254,8 +254,10 @@
 "custom/cpu#temp": {
 	"interval": 1,
 	"exec": "~/.config/hypr/scripts/CpuInfo.sh temp",
-	"tooltip": false, 
-	"format": "{:>2}°C 󰈸 "
+	"hide-empty-text": true,
+	"tooltip": false,
+	"format": "{:>2}°C 󰈸",
+	"on-click-right": "~/.config/hypr/scripts/WaybarScripts.sh --nvtop"
 },
 
 "custom/cpu#frequency": {

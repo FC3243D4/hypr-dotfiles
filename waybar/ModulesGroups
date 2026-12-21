@@ -28,7 +28,7 @@
 		"cpu",
 		"power-profiles-daemon",
 		"memory",
-		"temperature",
+		"custom/cpu#temp",
 		"disk",
 	]
 },
@@ -41,7 +41,7 @@
 		"transition-left-to-right": true
         },
 	"modules": [
-		"temperature",		
+		"custom/cpu#temp",		
 		"cpu",
 		//"power-profiles-daemon",	
 		"memory",
