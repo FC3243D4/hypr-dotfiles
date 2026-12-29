@@ -255,3 +255,10 @@ hl.window_rule({
   ["fullscreen_state"] = "0 0",
   ["match"] = { ["class"] = "kitty" }
 })
+
+-- ── FLOATING CENTERING ────────────────────────────────────────────────────────
+hl.on("window.open", function(w)
+  if w and w.floating and not w.xwayland and w.title ~= "Picture-in-Picture" then
+    hl.dispatch(hl.dsp.window.center({ window = w }))
+  end
+end)
