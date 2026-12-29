@@ -3,12 +3,15 @@
 # One entry per line. Blank lines and lines starting with # are ignored.
 # Trailing "# comment" after an entry is also stripped.
 #
-# Three entry types are supported:
+# Five entry types are supported:
 #
 #   unit:label:unit1,unit2,...
 #       systemd units (user- or system-scope, auto-detected). Comma-separated,
 #       no spaces. Only units that actually exist on the system are touched,
-#       so it's safe to list units you don't have installed.
+#       so it's safe to list units you don't have installed. Only the ones
+#       that were running when game mode was enabled are started again when
+#       it is disabled, so a unit you keep off stays off. Stopping system
+#       units asks for sudo/polkit.
 #
 #   docker:label:container1,container2,...
 #       Plain containers, stopped/started directly by name via
@@ -22,7 +25,23 @@
 #       containers that live in a stack with other services you want left
 #       running, or where the compose file's env/network context matters.
 #
+#   strata:label
+#   strata:label:/absolute/path/to/Strata
+#       The Strata local AI server. Use the second form for a source checkout
+#       that has no `strata` command. Stopped with `strata launch --stop`
+#       (plain kill as fallback) and restarted only if it was running.
+#       Restart log: ~/.config/hypr/scripts/gamemode_ai_state.strata.log
+#
+#   lmstudio:label
+#   lmstudio:label:model-id:context-length
+#       Stops the LM Studio server and unloads all models. The server is
+#       restarted only if it was running; with a model-id, that model is then
+#       reloaded (context-length is optional).
+#       Restart log: ~/.config/hypr/scripts/gamemode_ai_state.lms.log
+#
 # label is just what shows up in the gamemode-toggle notification.
+#
+# Hermes Agent needs no type of its own: its gateway is a systemd unit.
 #
 # This file is generated automatically with these same defaults on first
 # run if ~/.config/hypr/scripts/GameModeProcesses doesn't exist yet — copy
@@ -30,5 +49,10 @@
 # version and customize from there.
 
 unit:docker:docker.socket,docker.service
-unit:ollama:ollama.service
 unit:waybar:waybar.service
+
+# Local AI examples (uncomment to enable):
+# unit:ollama:ollama.service
+# strata:Strata
+# lmstudio:LM Studio
+# unit:Hermes Agent:hermes-gateway.service
