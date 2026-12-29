@@ -57,7 +57,7 @@ hl.on("hyprland.start", function()
         os.getenv("HOME") .. "/.config/hypr/scripts/SteamRefreshTray.sh &",
 
         --setting primary display
-        --"xrandr --output X --primary",
+        "xrandr --output $PRIMARY_DISPLAY --primary",
     }
 
     for _, cmd in ipairs(cmds) do
