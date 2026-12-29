@@ -36,7 +36,7 @@ create_default_processes_file() {
 # One entry per line. Blank lines and lines starting with # are ignored.
 # Trailing "# comment" after an entry is also stripped.
 #
-# Three entry types are supported:
+# Five entry types are supported:
 #
 #   unit:label:unit1,unit2,...
 #       systemd units (user- or system-scope, auto-detected). Comma-separated,
@@ -55,12 +55,25 @@ create_default_processes_file() {
 #       containers that live in a stack with other services you want left
 #       running, or where the compose file's env/network context matters.
 #
+#   strata:label            (uses the `strata` command)
+#   strata:label:/absolute/path/to/Strata   (source checkout, no `strata` command)
+#       Stops the Strata server, and restarts it afterwards only if it was
+#       running when game mode was enabled.
+#
+#   lmstudio:label
+#   lmstudio:label:model-id:context-length
+#       Stops the LM Studio server and unloads all models. Restarts the server
+#       only if it was running; with a model-id it also reloads that model.
+#
 # label is just what shows up in the notification text.
 #
 # Examples:
 unit:docker daemon:docker.socket,docker.service
 unit:ollama:ollama.service
 unit:waybar:waybar.service
+strata:Strata
+lmstudio:LM Studio
+unit:Hermes Agent:hermes-gateway.service
 # compose:odysseus:/home/fc3243d4/odysseus/docker-compose.yml:app,worker
 # docker:comfyui:comfyui-container
 EOF
@@ -78,6 +91,13 @@ variables_initialization() {
     gameModeComposeFiles=()       # parallel array: compose file per compose entry
     gameModeComposeServices=()    # parallel array: space-separated services per compose entry
     gameModeUserUnitsDescending=""
+    aiStateFile="${HOME}/.config/hypr/scripts/gamemode_ai_state"   # what was running before
+    strataEnabled=false
+    strataDir=""
+    lmsEnabled=false
+    lmsSpec=""
+    # Keybinds often get a shorter PATH than your shell.
+    PATH="${PATH}:${HOME}/.local/bin:${HOME}/.lmstudio/bin"
 
     # Create the status file if it doesn't exist, defaulting to "false" (game mode off).
     if [ ! -f "${gameModeLocation}" ]; then
@@ -141,6 +161,17 @@ variables_initialization() {
                     echo "GameMode: compose file not found, skipping '$label': $composeFile" >&2
                 fi
                 ;;
+            strata|lmstudio)
+                [ "$rest" = "$label" ] && rest=""             # no third field
+                if [ "$entryType" = "strata" ]; then
+                    strataEnabled=true
+                    strataDir="$rest"
+                else
+                    lmsEnabled=true
+                    lmsSpec="$rest"
+                fi
+                gameModeUserUnitsDescending="${gameModeUserUnitsDescending}${gameModeUserUnitsDescending:+, }$label"
+                ;;
             *)
                 echo "GameMode: unknown entry type '$entryType' in ${gameModeProcessesFile}, skipping" >&2
                 ;;
@@ -188,6 +219,67 @@ start_docker_workloads() {
     for i in "${!gameModeComposeFiles[@]}"; do
         docker compose -f "${gameModeComposeFiles[$i]}" start ${gameModeComposeServices[$i]} >/dev/null 2>&1
     done
+}
+
+# Local AI helpers (Strata, LM Studio). Both run as your user, so no root needed.
+strata_cmd() {
+    if [ -n "$strataDir" ]; then
+        (cd "$strataDir" && python3 strata.py "$@")
+    else
+        strata "$@"
+    fi
+}
+
+strata_running() {
+    pgrep -u "$USER" -f 'serve[/.]server|strata(\.py)? serve' >/dev/null
+}
+
+stop_ai_workloads() {
+    : > "$aiStateFile"
+
+    if [ "$strataEnabled" = true ] && strata_running; then
+        echo "strata" >> "$aiStateFile"
+        strata_cmd launch --stop >/dev/null 2>&1
+        sleep 2
+        # Fallback for servers started another way (e.g. setup.sh): SIGTERM
+        if strata_running; then
+            pkill -u "$USER" -f 'serve[/.]server|strata(\.py)? serve'
+        fi
+    fi
+
+    if [ "$lmsEnabled" = true ] && command -v lms >/dev/null; then
+        if lms server status 2>&1 | grep -qi 'is running'; then
+            echo "lmstudio" >> "$aiStateFile"
+            lms server stop >/dev/null 2>&1
+        fi
+        # Unload even if the server is off: the GUI can hold a model in VRAM.
+        # Skipped when nothing of LM Studio is running, so it isn't woken up.
+        if pgrep -u "$USER" -f 'lm-studio|LM Studio|llmster|\.lmstudio' >/dev/null; then
+            lms unload --all >/dev/null 2>&1
+        fi
+    fi
+}
+
+start_ai_workloads() {
+    if [ "$strataEnabled" = true ] && grep -qx "strata" "$aiStateFile" 2>/dev/null; then
+        # Detached, because loading the model can take a while
+        strata_cmd launch --yes --no-tui >"${aiStateFile}.strata.log" 2>&1 &
+    fi
+
+    if [ "$lmsEnabled" = true ] && grep -qx "lmstudio" "$aiStateFile" 2>/dev/null; then
+        (
+            lms server start
+            if [ -n "$lmsSpec" ]; then
+                model="${lmsSpec%%:*}"
+                context="${lmsSpec#*:}"
+                if [ "$context" != "$lmsSpec" ]; then
+                    lms load "$model" --context-length "$context" -y
+                else
+                    lms load "$model" -y
+                fi
+            fi
+        ) >"${aiStateFile}.lms.log" 2>&1 &
+    fi
 }
 
 # Polkit versions of the stop/start functions use pkexec to run systemctl as root. The user must have sudo privileges for the latter to work.
@@ -253,6 +345,8 @@ main() {
             fi
         fi
 
+        stop_ai_workloads
+
         if [ "$1" = "polkit" ]; then
             stop_services_polkit
         elif [ "$1" = "no-polkit" ]; then
@@ -283,6 +377,8 @@ main() {
         elif [ "$1" = "no-polkit" ]; then
             start_services_no_polkit
         fi
+
+        start_ai_workloads
 
         $HOME/.config/WallpaperChanger/WallpaperApplicator.sh random
 
