@@ -258,7 +258,8 @@ hl.window_rule({
 
 -- ── FLOATING CENTERING ────────────────────────────────────────────────────────
 hl.on("window.open", function(w)
-  if w and w.floating and not w.xwayland and w.title ~= "Picture-in-Picture" then
+  if w and w.floating and not w.xwayland
+     and w.at and w.at.x == 0 and w.at.y == 0 then
     hl.dispatch(hl.dsp.window.center({ window = w }))
   end
 end)
