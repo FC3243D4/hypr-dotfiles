@@ -15,6 +15,10 @@ Options:
 EOF
 }
 
+# unit -> label of the GameModeProcesses entry it came from, used for the
+# notification text.
+declare -A unitLabels=()
+
 # Prints "user" or "system" on stdout if the unit exists in that scope, empty (and exit 1) otherwise.
 unit_scope() {
     if systemctl --user cat "$1" >/dev/null 2>&1; then
@@ -23,6 +27,15 @@ unit_scope() {
         echo "system"
     else
         return 1
+    fi
+}
+
+# Returns 0 when the unit is currently active (running), 1 otherwise.
+unit_is_active() {
+    if systemctl --user cat "$1" >/dev/null 2>&1; then
+        systemctl --user is-active "$1" >/dev/null 2>&1
+    else
+        systemctl is-active "$1" >/dev/null 2>&1
     fi
 }
 
@@ -41,7 +54,9 @@ create_default_processes_file() {
 #   unit:label:unit1,unit2,...
 #       systemd units (user- or system-scope, auto-detected). Comma-separated,
 #       no spaces. This is the original behaviour — the whole unit gets
-#       stopped/started, e.g. the entire docker daemon.
+#       stopped/started, e.g. the entire docker daemon. Only units that were
+#       actually running when game mode was enabled are started back up; a
+#       unit that was already off stays off.
 #
 #   docker:label:container1,container2,...
 #       Plain containers, stopped/started directly by name via
@@ -90,12 +105,18 @@ variables_initialization() {
     gameModeDockerContainers=""   # plain containers (docker stop/start by name)
     gameModeComposeFiles=()       # parallel array: compose file per compose entry
     gameModeComposeServices=()    # parallel array: space-separated services per compose entry
-    gameModeUserUnitsDescending=""
+    gameModeNonSystemdLabels=""   # docker/compose labels, stopped and started unconditionally
+    gameModeStoppedLabels=""      # labels of what game mode actually stopped
+    gameModeRestoredLabels=""     # labels of what game mode actually started back up
+    unitLabels=()
+    unitStateFile="${HOME}/.config/hypr/scripts/gamemode_unit_state"   # units running before game mode
     aiStateFile="${HOME}/.config/hypr/scripts/gamemode_ai_state"   # what was running before
     strataEnabled=false
     strataDir=""
+    strataLabel=""
     lmsEnabled=false
     lmsSpec=""
+    lmsLabel=""
     # Keybinds often get a shorter PATH than your shell.
     PATH="${PATH}:${HOME}/.local/bin:${HOME}/.lmstudio/bin"
 
@@ -126,29 +147,24 @@ variables_initialization() {
         case "$entryType" in
             unit)
                 units="$rest"
-                found=false
                 IFS=',' read -ra unit_list <<< "$units"
                 for u in "${unit_list[@]}"; do
                     scope=$(unit_scope "$u")
                     case "$scope" in
                         user)
                             gameModeUserUnits="${gameModeUserUnits}${gameModeUserUnits:+ }$u"
-                            found=true
                             ;;
                         system)
                             gameModeUnits="${gameModeUnits}${gameModeUnits:+ }$u"
-                            found=true
                             ;;
                     esac
+                    unitLabels["$u"]="$label"
                 done
-                if [ "$found" = true ]; then
-                    gameModeUserUnitsDescending="${gameModeUserUnitsDescending}${gameModeUserUnitsDescending:+, }$label"
-                fi
                 ;;
             docker)
                 containers="${rest//,/ }"
                 gameModeDockerContainers="${gameModeDockerContainers}${gameModeDockerContainers:+ }${containers}"
-                gameModeUserUnitsDescending="${gameModeUserUnitsDescending}${gameModeUserUnitsDescending:+, }$label"
+                gameModeNonSystemdLabels="${gameModeNonSystemdLabels}${gameModeNonSystemdLabels:+, }$label"
                 ;;
             compose)
                 composeFile="${rest%%:*}"
@@ -156,7 +172,7 @@ variables_initialization() {
                 if [ -f "$composeFile" ]; then
                     gameModeComposeFiles+=("$composeFile")
                     gameModeComposeServices+=("${services//,/ }")
-                    gameModeUserUnitsDescending="${gameModeUserUnitsDescending}${gameModeUserUnitsDescending:+, }$label"
+                    gameModeNonSystemdLabels="${gameModeNonSystemdLabels}${gameModeNonSystemdLabels:+, }$label"
                 else
                     echo "GameMode: compose file not found, skipping '$label': $composeFile" >&2
                 fi
@@ -166,11 +182,12 @@ variables_initialization() {
                 if [ "$entryType" = "strata" ]; then
                     strataEnabled=true
                     strataDir="$rest"
+                    strataLabel="$label"
                 else
                     lmsEnabled=true
                     lmsSpec="$rest"
+                    lmsLabel="$label"
                 fi
-                gameModeUserUnitsDescending="${gameModeUserUnitsDescending}${gameModeUserUnitsDescending:+, }$label"
                 ;;
             *)
                 echo "GameMode: unknown entry type '$entryType' in ${gameModeProcessesFile}, skipping" >&2
@@ -236,9 +253,11 @@ strata_running() {
 
 stop_ai_workloads() {
     : > "$aiStateFile"
+    gameModeAiStoppedLabels=""
 
     if [ "$strataEnabled" = true ] && strata_running; then
         echo "strata" >> "$aiStateFile"
+        gameModeAiStoppedLabels="${gameModeAiStoppedLabels}${gameModeAiStoppedLabels:+, }${strataLabel:-Strata}"
         strata_cmd launch --stop >/dev/null 2>&1
         sleep 2
         # Fallback for servers started another way (e.g. setup.sh): SIGTERM
@@ -250,6 +269,7 @@ stop_ai_workloads() {
     if [ "$lmsEnabled" = true ] && command -v lms >/dev/null; then
         if lms server status 2>&1 | grep -qi 'is running'; then
             echo "lmstudio" >> "$aiStateFile"
+            gameModeAiStoppedLabels="${gameModeAiStoppedLabels}${gameModeAiStoppedLabels:+, }${lmsLabel:-LM Studio}"
             lms server stop >/dev/null 2>&1
         fi
         # Unload even if the server is off: the GUI can hold a model in VRAM.
@@ -262,11 +282,13 @@ stop_ai_workloads() {
 
 start_ai_workloads() {
     if [ "$strataEnabled" = true ] && grep -qx "strata" "$aiStateFile" 2>/dev/null; then
+        gameModeRestoredLabels="${gameModeRestoredLabels}${gameModeRestoredLabels:+, }${strataLabel:-Strata}"
         # Detached, because loading the model can take a while
         strata_cmd launch --yes --no-tui >"${aiStateFile}.strata.log" 2>&1 &
     fi
 
     if [ "$lmsEnabled" = true ] && grep -qx "lmstudio" "$aiStateFile" 2>/dev/null; then
+        gameModeRestoredLabels="${gameModeRestoredLabels}${gameModeRestoredLabels:+, }${lmsLabel:-LM Studio}"
         (
             lms server start
             if [ -n "$lmsSpec" ]; then
@@ -282,8 +304,79 @@ start_ai_workloads() {
     fi
 }
 
+# Records which listed units were actually running before stopping them, so
+# game mode only starts back what it really stopped: a unit that was already
+# off stays off after the toggle.
+record_running_units() {
+    : > "$unitStateFile"
+    # stop_ai_workloads already recorded the AI workloads it stopped.
+    gameModeStoppedLabels="${gameModeAiStoppedLabels}"
+    declare -A labelSeen=()
+    for u in $gameModeUnits $gameModeUserUnits; do
+        if unit_is_active "$u"; then
+            if systemctl --user cat "$u" >/dev/null 2>&1; then
+                echo "user $u" >> "$unitStateFile"
+            else
+                echo "system $u" >> "$unitStateFile"
+            fi
+            label="${unitLabels[$u]}"
+            if [ -n "$label" ] && [ -z "${labelSeen[$label]:-}" ]; then
+                labelSeen["$label"]=1
+                gameModeStoppedLabels="${gameModeStoppedLabels}${gameModeStoppedLabels:+, }$label"
+            fi
+        fi
+    done
+    if [ -n "$gameModeNonSystemdLabels" ]; then
+        gameModeStoppedLabels="${gameModeStoppedLabels}${gameModeStoppedLabels:+, }${gameModeNonSystemdLabels}"
+    fi
+}
+
+# Fills gameModeStartUnits / gameModeStartUserUnits with the units that were
+# running when game mode was enabled. If the state file is missing entirely
+# (game mode turned on by another route), falls back to the whole list.
+resolve_units_to_restore() {
+    gameModeStartUnits=""
+    gameModeStartUserUnits=""
+    gameModeRestoredLabels=""
+    declare -A labelSeen=()
+
+    if [ -f "$unitStateFile" ]; then
+        while read -r scope u; do
+            [ -z "$u" ] && continue
+            if [ "$scope" = user ]; then
+                gameModeStartUserUnits="${gameModeStartUserUnits}${gameModeStartUserUnits:+ }$u"
+            else
+                gameModeStartUnits="${gameModeStartUnits}${gameModeStartUnits:+ }$u"
+            fi
+            label="${unitLabels[$u]}"
+            if [ -n "$label" ] && [ -z "${labelSeen[$label]:-}" ]; then
+                labelSeen["$label"]=1
+                gameModeRestoredLabels="${gameModeRestoredLabels}${gameModeRestoredLabels:+, }$label"
+            fi
+        done < "$unitStateFile"
+    else
+        for u in $gameModeUnits $gameModeUserUnits; do
+            if systemctl --user cat "$u" >/dev/null 2>&1; then
+                gameModeStartUserUnits="${gameModeStartUserUnits}${gameModeStartUserUnits:+ }$u"
+            else
+                gameModeStartUnits="${gameModeStartUnits}${gameModeStartUnits:+ }$u"
+            fi
+            label="${unitLabels[$u]}"
+            if [ -n "$label" ] && [ -z "${labelSeen[$label]:-}" ]; then
+                labelSeen["$label"]=1
+                gameModeRestoredLabels="${gameModeRestoredLabels}${gameModeRestoredLabels:+, }$label"
+            fi
+        done
+    fi
+
+    if [ -n "$gameModeNonSystemdLabels" ]; then
+        gameModeRestoredLabels="${gameModeRestoredLabels}${gameModeRestoredLabels:+, }${gameModeNonSystemdLabels}"
+    fi
+}
+
 # Polkit versions of the stop/start functions use pkexec to run systemctl as root. The user must have sudo privileges for the latter to work.
 stop_services_polkit() {
+    record_running_units
     if [ -n "$gameModeUnits" ]; then
         pkexec systemctl stop $gameModeUnits >/dev/null 2>&1
     fi
@@ -294,17 +387,19 @@ stop_services_polkit() {
 }
 
 start_services_polkit() {
-    if [ -n "$gameModeUnits" ]; then
-        pkexec systemctl start $gameModeUnits >/dev/null 2>&1
+    resolve_units_to_restore
+    if [ -n "$gameModeStartUnits" ]; then
+        pkexec systemctl start $gameModeStartUnits >/dev/null 2>&1
     fi
-    if [ -n "$gameModeUserUnits" ]; then
-        systemctl --user start $gameModeUserUnits >/dev/null 2>&1
+    if [ -n "$gameModeStartUserUnits" ]; then
+        systemctl --user start $gameModeStartUserUnits >/dev/null 2>&1
     fi
     start_docker_workloads
 }
 
 # No-polkit versions of the stop/start functions use sudo to run systemctl as root. The user must have sudo privileges for these to work.
 stop_services_no_polkit() {
+    record_running_units
     if [ -n "$gameModeUnits" ]; then
         sudo systemctl stop $gameModeUnits >/dev/null 2>&1
     fi
@@ -315,11 +410,12 @@ stop_services_no_polkit() {
 }
 
 start_services_no_polkit() {
-    if [ -n "$gameModeUnits" ]; then
-        sudo systemctl start $gameModeUnits >/dev/null 2>&1
+    resolve_units_to_restore
+    if [ -n "$gameModeStartUnits" ]; then
+        sudo systemctl start $gameModeStartUnits >/dev/null 2>&1
     fi
-    if [ -n "$gameModeUserUnits" ]; then
-        systemctl --user start $gameModeUserUnits >/dev/null 2>&1
+    if [ -n "$gameModeStartUserUnits" ]; then
+        systemctl --user start $gameModeStartUserUnits >/dev/null 2>&1
     fi
     start_docker_workloads
 }
@@ -355,7 +451,11 @@ main() {
 
         awww kill
 
-        notify-send -e -u low -i "$notif" "Gamemode: enabled" "${gameModeUserUnitsDescending:-nothing to stop} off"
+        if [ -n "$gameModeStoppedLabels" ]; then
+            notify-send -e -u low -i "$notif" "Gamemode: enabled" "${gameModeStoppedLabels} off"
+        else
+            notify-send -e -u low -i "$notif" "Gamemode: enabled" "no listed service was running"
+        fi
         sleep 10 && enable_notif_inhibit
     else
         disable_notif_inhibit
@@ -382,7 +482,11 @@ main() {
 
         $HOME/.config/WallpaperChanger/WallpaperApplicator.sh random
 
-        notify-send -e -u low -i "$notif" "Gamemode: disabled" "${gameModeUserUnitsDescending:-nothing to start} on"
+        if [ -n "$gameModeRestoredLabels" ]; then
+            notify-send -e -u low -i "$notif" "Gamemode: disabled" "${gameModeRestoredLabels} on"
+        else
+            notify-send -e -u low -i "$notif" "Gamemode: disabled" "nothing to restart"
+        fi
     fi
 }
 
